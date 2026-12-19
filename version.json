@@ -1,4 +1,4 @@
 {
-  "version": "5.8",
-  "notes": "Hidden backend PC ID matching (removed from UI), 100% silent background execution (zero CMD flash), and 1-Click Get License auto-activation."
+  "version": "5.9",
+  "notes": "Photoshop Export Options alignment (Write Layers, Preserve Text Editability, Maximum Editability OFF, 300 ppi CMYK defaults), strict HWID verification, batch/error fixes, and installer improvements."
 }

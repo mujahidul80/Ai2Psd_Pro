@@ -14,7 +14,7 @@ $.localize = true;
 // GOOGLE SCRIPT & GITHUB CONFIGURATION
 // ==========================================
 var LICENSE_CFG = {
-  currentVersion: '5.8',
+  currentVersion: '5.9',
   apiUrl: 'https://script.google.com/macros/s/AKfycby9-GyRG5SWyUvoUHuEhtX_DY0n8KjEH_M8TYMAF3eCYpRnED9mJXNyE5hrIZ-FwCQr/exec',
   versionUrl: 'https://raw.githubusercontent.com/mujahidul80/Ai2Psd_Pro/main/version.json',
   installCmd: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mujahidul80/Ai2Psd_Pro/main/install.ps1 | iex"',
@@ -120,6 +120,25 @@ function setupActionLink(textCtrl, onClickFn, isSubtle) {
 }
 
 /**
+ * সেফ JSON পার্সার (ExtendScript CS6+ উপযোগী, unsafe eval এড়ায়)
+ */
+function parseJsonSafe(rawStr) {
+  if (!rawStr || typeof rawStr !== 'string') return null;
+  var s = rawStr.replace(/^\uFEFF/, '').replace(/^\s+|\s+$/g, '');
+  if (!s || (s.charAt(0) !== '{' && s.charAt(0) !== '[')) return null;
+  // Validate JSON token structure before parsing
+  var stripped = s.replace(/\\(?:["\\\/bfnrt]|u[0-9a-fA-F]{4})/g, '@')
+    .replace(/"[^"\\\n\r]*"|true|false|null|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?/g, ']')
+    .replace(/(?:^|:|,)(?:\s*\[)+/g, '');
+  if (!/^[\],:{}\s]*$/.test(stripped)) return null;
+  try {
+    return new Function('return (' + s + ')')();
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
  * যেকোনো URL থেকে ফাস্ট GET রিকোয়েস্ট পাঠিয়ে টেক্সট আনা
  */
 function fetchUrlContent(targetUrl) {
@@ -134,12 +153,12 @@ function fetchUrlContent(targetUrl) {
     var shFile = new File(Folder.temp + '/ai2psd_req_' + uid + '.sh');
     shFile.open('w');
     shFile.writeln('#!/bin/bash');
-    shFile.writeln('curl -s -L --connect-timeout 4 --max-time 6 "' + targetUrl + '" -o "' + outFile.fsName + '"');
+    shFile.writeln('curl -s -L --connect-timeout 5 --max-time 10 "' + targetUrl.replace(/"/g, '\\"') + '" -o "' + outFile.fsName + '"');
     shFile.writeln('echo "done" > "' + doneFile.fsName + '"');
     shFile.close();
     shFile.execute();
 
-    for (var m = 0; m < 60; m++) {
+    for (var m = 0; m < 100; m++) {
       $.sleep(100);
       if (doneFile.exists) break;
     }
@@ -150,7 +169,7 @@ function fetchUrlContent(targetUrl) {
     vbsFile.open('w');
     vbsFile.writeln('On Error Resume Next');
     vbsFile.writeln('Set http = CreateObject("WinHttp.WinHttpRequest.5.1")');
-    vbsFile.writeln('http.SetTimeouts 3000, 3000, 5000, 5000');
+    vbsFile.writeln('http.SetTimeouts 3000, 3000, 5000, 8000');
     vbsFile.writeln('http.Open "GET", "' + targetUrl.replace(/"/g, '""') + '", False');
     vbsFile.writeln('http.Send');
     vbsFile.writeln('Set fso = CreateObject("Scripting.FileSystemObject")');
@@ -163,11 +182,10 @@ function fetchUrlContent(targetUrl) {
     vbsFile.writeln('flag.Write "1"');
     vbsFile.writeln('flag.Close');
     vbsFile.close();
-
-    vbsFile.close();
     vbsFile.execute();
 
-    for (var w = 0; w < 50; w++) {
+    // Wait up to ~19s (matches WinHTTP timeouts for GAS cold starts)
+    for (var w = 0; w < 190; w++) {
       $.sleep(100);
       if (doneFile.exists) break;
     }
@@ -199,7 +217,7 @@ function copyToClipboard(textStr) {
       var sh = new File(Folder.temp + '/ai2psd_clip.sh');
       sh.open('w');
       sh.writeln('#!/bin/bash');
-      sh.writeln('printf %s "' + textStr.replace(/"/g, '\"') + '" | pbcopy');
+      sh.writeln('printf %s "' + textStr.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '" | pbcopy');
       sh.close();
       sh.execute();
       $.sleep(150);
@@ -273,7 +291,7 @@ function checkSoftwareUpdateSilent() {
   if (!rawJson) return;
 
   try {
-    var info = new Function('return (' + rawJson + ')')();
+    var info = parseJsonSafe(rawJson);
     if (info && info.version && isNewerVersion(info.version, LICENSE_CFG.currentVersion)) {
       showUpdateDialog(info.version, info.notes || 'Performance improvements & new features.');
     }
@@ -350,11 +368,7 @@ function showUpdateDialog(newVer, notes) {
 /**
  * পিসির ইউনিক হার্ডওয়্যার আইডি (HWID) বের করা
  */
-function getMachineHWID(savedData) {
-  if (savedData && savedData.hwid && savedData.hwid.length >= 10 && savedData.hwid.indexOf('-') !== -1) {
-    if (savedData.hwid.length === 36) return savedData.hwid;
-  }
-
+function getMachineHWID() {
   var isMac = /mac/i.test($.os);
   var outFile = new File(Folder.temp + '/ai2psd_pro_hwid.txt');
   if (outFile.exists) outFile.remove();
@@ -385,8 +399,6 @@ function getMachineHWID(savedData) {
     vbsFile.writeln('f.Write uuid');
     vbsFile.writeln('f.Close');
     vbsFile.close();
-
-    vbsFile.close();
     vbsFile.execute();
 
     for (var i = 0; i < 35; i++) {
@@ -408,7 +420,6 @@ function getMachineHWID(savedData) {
   }
 
   if (!hwid || hwid.length < 5) {
-    if (savedData && savedData.hwid) return savedData.hwid;
     var comp = $.getenv('COMPUTERNAME') || $.getenv('HOSTNAME') || 'PC';
     var usr = $.getenv('USERNAME') || $.getenv('USER') || 'USER';
     hwid = comp + '-' + usr;
@@ -479,7 +490,7 @@ function readLicenseData() {
       var hexStr = f.read().replace(/^\s+|\s+$/g, '');
       f.close();
       var jsonStr = decodePayload(hexStr);
-      var obj = new Function('return (' + jsonStr + ')')();
+      var obj = parseJsonSafe(jsonStr);
       if (obj && obj.key && obj.lastCheck && obj.sig) {
         var expectedSig = computeLicenseSig(obj.key, obj.lastCheck, obj.hwid || '');
         if (obj.sig === expectedSig) {
@@ -489,7 +500,7 @@ function readLicenseData() {
     } catch (e) { }
   }
 
-  // Auto-migration from plaintext JSON licenses
+  // Legacy plaintext JSON licenses must be verified online before trusting
   var cand = oldLic.exists ? oldLic : (olderLic.exists ? olderLic : null);
   if (cand && cand.exists) {
     try {
@@ -497,16 +508,13 @@ function readLicenseData() {
       cand.open('r');
       var content = cand.read().replace(/^\s+|\s+$/g, '');
       cand.close();
-      var oldObj = new Function('return (' + content + ')')();
+      var oldObj = parseJsonSafe(content);
       if (oldObj && oldObj.key) {
-        var currentHwid = getMachineHWID(null);
-        var now = new Date().getTime();
-        saveLicenseData(oldObj.key, oldObj.lastCheck || now, currentHwid);
         return {
           key: oldObj.key,
-          lastCheck: (oldObj.lastCheck || now).toString(),
-          hwid: currentHwid,
-          sig: computeLicenseSig(oldObj.key, (oldObj.lastCheck || now).toString(), currentHwid)
+          lastCheck: '0',
+          hwid: '',
+          needsOnlineVerify: true
         };
       }
     } catch (e) { }
@@ -551,11 +559,12 @@ function removeLicenseData() {
 /**
  * সেলফ-রেজিস্ট্রেশন ডায়ালগ
  */
-function showRegistrationDialog() {
+function showRegistrationDialog(hwid) {
   keepIllustratorFocused();
   var isMac = /mac/i.test($.os);
   var isDarkUI = app.preferences.getRealPreference('uiBrightness') <= 0.5;
-  var regName = null;
+  var regSuccess = false;
+  var currentHwid = hwid || getMachineHWID();
 
   var regDlg = new Window('dialog', 'Ai2Psd_Pro — License Registration');
   regDlg.orientation = 'column';
@@ -655,19 +664,33 @@ function showRegistrationDialog() {
     }
     genBtn.text = 'Activating...';
     genBtn.enabled = false;
+    backBtn.enabled = false;
     regDlg.update();
-    regName = val;
-    regDlg.close();
+
+    var regRes = callLicenseServer('action=register&name=' + encodeURIComponent(val) + '&hwid=' + encodeURIComponent(currentHwid));
+    if (regRes.status === 'valid' && regRes.key) {
+      saveLicenseData(regRes.key, new Date().getTime(), currentHwid);
+      regSuccess = true;
+      regDlg.close();
+      keepIllustratorFocused();
+      alert(regRes.message || ('Welcome ' + val + '!\nYour License Key: ' + regRes.key + '\n\nAi2Psd_Pro has been activated successfully on this PC!'), 'Ai2Psd_Pro');
+    } else {
+      genBtn.text = 'Generate & Activate';
+      genBtn.enabled = true;
+      backBtn.enabled = true;
+      regDlg.update();
+      alert(regRes.message || 'Registration failed. Check your internet connection.', 'Ai2Psd_Pro');
+    }
   };
 
   backBtn.onClick = function () {
-    regName = null;
+    regSuccess = false;
     regDlg.close();
   };
 
   regDlg.show();
   keepIllustratorFocused();
-  return regName;
+  return regSuccess;
 }
 
 /**
@@ -678,7 +701,7 @@ function showActivationDialog(statusMsg, isError, hwid) {
   var isMac = /mac/i.test($.os);
   var isDarkUI = app.preferences.getRealPreference('uiBrightness') <= 0.5;
   var actionResult = null;
-  var currentHwid = hwid || getMachineHWID(null);
+  var currentHwid = hwid || getMachineHWID();
 
   var dlg = new Window('dialog', 'Ai2Psd_Pro — Pro License Activation');
   dlg.orientation = 'column';
@@ -769,9 +792,8 @@ function showActivationDialog(statusMsg, isError, hwid) {
 
   function triggerGetLicense() {
     dlg.close();
-    var userName = showRegistrationDialog();
-    if (userName) {
-      actionResult = { mode: 'register', value: userName };
+    if (showRegistrationDialog(currentHwid)) {
+      actionResult = { mode: 'done' };
     } else {
       actionResult = { mode: 'reopen' };
     }
@@ -801,9 +823,27 @@ function showActivationDialog(statusMsg, isError, hwid) {
     }
     actBtn.text = 'Verifying PC ID...';
     actBtn.enabled = false;
+    getLicBtn.enabled = false;
+    cancelBtn.enabled = false;
     dlg.update();
-    actionResult = { mode: 'activate', value: val };
-    dlg.close();
+
+    var verRes = callLicenseServer('action=verify&key=' + encodeURIComponent(val) + '&hwid=' + encodeURIComponent(currentHwid));
+    if (verRes.status === 'valid') {
+      saveLicenseData(val, new Date().getTime(), currentHwid);
+      actionResult = { mode: 'done' };
+      dlg.close();
+      keepIllustratorFocused();
+      alert(verRes.message || 'Ai2Psd_Pro activated successfully on this PC ID!', 'Ai2Psd_Pro');
+    } else {
+      if (verRes.status === 'error') removeLicenseData();
+      actBtn.text = 'Activate License';
+      actBtn.enabled = true;
+      getLicBtn.enabled = true;
+      cancelBtn.enabled = true;
+      msgTxt.text = verRes.message || 'Invalid Pro License Key for this PC ID, or no internet.';
+      msgTxt.graphics.foregroundColor = msgTxt.graphics.newPen(msgTxt.graphics.PenType.SOLID_COLOR, isDarkUI ? [1.0, 0.45, 0.45] : [0.80, 0.12, 0.12], 1);
+      dlg.update();
+    }
   };
 
   cancelBtn.onClick = function () {
@@ -824,14 +864,11 @@ function callLicenseServer(queryParams) {
   var raw = fetchUrlContent(fullUrl);
 
   if (raw) {
-    try {
-      var parsed = new Function('return (' + raw + ')')();
-      if (parsed && parsed.status) {
-        return parsed;
-      }
-    } catch (e) {
-      return { status: 'net_error', message: 'Invalid response from server.' };
+    var parsed = parseJsonSafe(raw);
+    if (parsed && parsed.status) {
+      return parsed;
     }
+    return { status: 'net_error', message: 'Invalid response from server.' };
   }
 
   return { status: 'net_error', message: 'No internet connection.' };
@@ -846,27 +883,27 @@ function verifyLicense() {
   var checkIntervalMs = LICENSE_CFG.checkIntervalDays * 24 * 60 * 60 * 1000;
   var graceMs = LICENSE_CFG.offlineGraceDays * 24 * 60 * 60 * 1000;
 
-  var currentHwid = getMachineHWID(saved);
+  var currentHwid = getMachineHWID();
 
-  if (saved && saved.key && saved.lastCheck) {
-    if (saved.hwid && saved.hwid !== currentHwid) {
-      var verifySaved = callLicenseServer('action=verify&key=' + encodeURIComponent(saved.key) + '&hwid=' + encodeURIComponent(saved.hwid));
-      if (verifySaved.status === 'valid') {
-        saveLicenseData(saved.key, now, saved.hwid);
-        return { valid: true, mode: 'online' };
-      }
+  if (saved && saved.key) {
+    if (saved.needsOnlineVerify || (saved.hwid && saved.hwid !== currentHwid)) {
       var verifyCurrent = callLicenseServer('action=verify&key=' + encodeURIComponent(saved.key) + '&hwid=' + encodeURIComponent(currentHwid));
       if (verifyCurrent.status === 'valid') {
         saveLicenseData(saved.key, now, currentHwid);
         return { valid: true, mode: 'online' };
       }
 
-      if (verifySaved.status === 'error' || verifyCurrent.status === 'error') {
+      if (verifyCurrent.status === 'error') {
         removeLicenseData();
-        var reactivated = handleActivationFlow('Workstation mismatch detected. Please activate on this PC:', true, currentHwid, now);
+        var promptMsg = saved.needsOnlineVerify
+          ? 'Please verify your Pro License Key online on this PC:'
+          : 'Workstation mismatch detected. Please activate on this PC:';
+        var reactivated = handleActivationFlow(promptMsg, true, currentHwid);
         return { valid: reactivated, mode: 'online' };
       }
-      return { valid: true, mode: 'offline' };
+
+      alert('Online License Verification Required.\nPlease connect to the internet to verify your Pro License on this workstation.', 'Ai2Psd_Pro');
+      return { valid: false, mode: 'offline_hwid_unverified' };
     }
 
     var lastTime = parseFloat(saved.lastCheck);
@@ -880,10 +917,10 @@ function verifyLicense() {
       return { valid: true, mode: 'online' };
     } else if (recheckRes.status === 'error') {
       removeLicenseData();
-      var renewed = handleActivationFlow('License Verification Failed: ' + recheckRes.message + '\nPlease enter a valid Pro key:', true, currentHwid, now);
+      var renewed = handleActivationFlow('License Verification Failed: ' + recheckRes.message + '\nPlease enter a valid Pro key:', true, currentHwid);
       return { valid: renewed, mode: 'online' };
     } else {
-      if ((now - lastTime) < (checkIntervalMs + graceMs)) {
+      if (!isNaN(lastTime) && (now - lastTime) < (checkIntervalMs + graceMs)) {
         return { valid: true, mode: 'offline' };
       } else {
         alert('Online License Sync Required.\nPlease connect to the internet once to verify your Pro License.', 'Ai2Psd_Pro');
@@ -892,48 +929,19 @@ function verifyLicense() {
     }
   }
 
-  var activated = handleActivationFlow(null, false, currentHwid, now);
+  var activated = handleActivationFlow(null, false, currentHwid);
   return { valid: activated, mode: 'online' };
 }
 
-function handleActivationFlow(initialMsg, isError, hwid, now) {
+function handleActivationFlow(initialMsg, isError, hwid) {
   var msg = initialMsg;
   var errState = isError;
 
   while (true) {
     var action = showActivationDialog(msg, errState, hwid);
     if (!action) return false;
-
-    if (action.mode === 'reopen') {
-      continue;
-    }
-
-    if (action.mode === 'register') {
-      var regRes = callLicenseServer('action=register&name=' + encodeURIComponent(action.value) + '&hwid=' + encodeURIComponent(hwid));
-      if (regRes.status === 'valid' && regRes.key) {
-        saveLicenseData(regRes.key, now, hwid);
-        keepIllustratorFocused();
-        alert(regRes.message || ('Welcome ' + action.value + '!\nYour License Key: ' + regRes.key + '\n\nAi2Psd_Pro has been activated successfully on this PC!'), 'Ai2Psd_Pro');
-        keepIllustratorFocused();
-        return true;
-      } else {
-        msg = regRes.message || 'Registration failed. Check your internet connection.';
-        errState = true;
-      }
-    } else if (action.mode === 'activate') {
-      var verRes = callLicenseServer('action=verify&key=' + encodeURIComponent(action.value) + '&hwid=' + encodeURIComponent(hwid));
-      if (verRes.status === 'valid') {
-        saveLicenseData(action.value, now, hwid);
-        keepIllustratorFocused();
-        alert(verRes.message || 'Ai2Psd_Pro activated successfully on this PC ID!', 'Ai2Psd_Pro');
-        keepIllustratorFocused();
-        return true;
-      } else {
-        if (verRes.status === 'error') removeLicenseData();
-        msg = verRes.message || 'Invalid Pro License Key for this PC ID, or no internet.';
-        errState = true;
-      }
-    }
+    if (action.mode === 'done') return true;
+    if (action.mode === 'reopen') continue;
   }
 }
 
@@ -964,6 +972,7 @@ function main() {
   var CFG = {
     aa: true,
     editTxt: true,
+    maxEdit: false,
     embedIcc: false,
     isMac: /mac/i.test($.os),
     isRU: /ru/i.test($.locale),
@@ -1012,6 +1021,9 @@ function main() {
     rangeTip: { en: 'Range: 72-2400 ppi', ru: 'Диапазон: 72-2400 ppi' },
     model: { en: 'Color Space', ru: 'Цветовая модель' },
     docCol: { en: 'Doc color', ru: 'Документа' },
+    psdOpts: { en: 'PSD Export Options', ru: 'Настройки PSD' },
+    editTxt: { en: 'Preserve Text Editability', ru: 'Сохранять редактируемый текст' },
+    maxEdit: { en: 'Maximum Editability', ru: 'Максимальная редактируемость' },
     opts: { en: 'Shape & Effect Options', ru: 'Настройки фигур' },
     expandComp: { en: 'Expand Solid Shapes (Preserves Blur & Effects)', ru: 'Разобрать составные фигуры в сплошные' },
     of: { en: ' of ', ru: ' из ' },
@@ -1024,6 +1036,10 @@ function main() {
         + 'Open documents have been changed. To restore the last save select File > Revert.',
       ru: 'Экспорт завершен!\n'
         + 'Открытые документы были изменены. Для восстановления выберите Файл > Восстановить.'
+    },
+    doneFolder: {
+      en: 'Batch PSD export is complete!',
+      ru: 'Пакетный экспорт в PSD завершен!'
     }
   };
 
@@ -1095,9 +1111,9 @@ function main() {
   var folBtn = folGrp.add('button', undefined, LANG.sel);
   folBtn.preferredSize.height = 24;
   var isSubfol = srcPnl.add('checkbox', undefined, LANG.subfol);
-  isSubfol.enabled = folBtn.value;
+  isSubfol.enabled = folRb.value;
   var folLbl = srcPnl.add('statictext', undefined, Folder.desktop);
-  folLbl.preferredSize.width = 160;
+  folLbl.preferredSize.width = 240;
 
   // ARTBOARDS PANEL
   var abPnl = win.add('panel', undefined, LANG.abs);
@@ -1134,9 +1150,9 @@ function main() {
   resPnl.margins = CFG.mgns;
 
   var ppiList = resPnl.add('dropdownlist', undefined, [LANG.low, LANG.mid, LANG.high, '-', LANG.other]);
-  ppiList.selection = 0;
+  ppiList.selection = 2;
 
-  var ppiInp = resPnl.add('edittext', undefined, '96');
+  var ppiInp = resPnl.add('edittext', undefined, '300');
   ppiInp.characters = 5;
   resPnl.add('statictext', undefined, LANG.rangeTip);
 
@@ -1145,9 +1161,21 @@ function main() {
   colPnl.margins = CFG.mgns;
 
   var origColRb = colPnl.add('radiobutton', undefined, LANG.docCol);
-  origColRb.value = true;
   var rgbRb = colPnl.add('radiobutton', undefined, 'RGB');
   var cmykRb = colPnl.add('radiobutton', undefined, 'CMYK');
+  cmykRb.value = true;
+
+  // PSD EXPORT OPTIONS PANEL (Matches Photoshop Export Options)
+  var psdOptPnl = win.add('panel', undefined, LANG.psdOpts);
+  psdOptPnl.orientation = 'row';
+  psdOptPnl.alignChildren = ['left', 'center'];
+  psdOptPnl.margins = CFG.mgns;
+  psdOptPnl.spacing = 14;
+
+  var editTxtChk = psdOptPnl.add('checkbox', undefined, LANG.editTxt);
+  editTxtChk.value = CFG.editTxt;
+  var maxEditChk = psdOptPnl.add('checkbox', undefined, LANG.maxEdit);
+  maxEditChk.value = CFG.maxEdit;
 
 
 
@@ -1270,7 +1298,7 @@ function main() {
     ppiInp.enabled = (/other|другое/i.test(this.selection.text));
   };
 
-  cancel.onClick = win.close;
+  cancel.onClick = function () { win.close(); };
   ok.onClick = okClick;
 
   loadSettings(SETTINGS);
@@ -1299,13 +1327,15 @@ function main() {
     }
 
     ok.enabled = false;
+    cancel.enabled = false;
     progLbl.text = 'Doc: 1' + LANG.of + docs.length;
     addCompShapeAction(CFG.actSet, CFG.actName, CFG.actPath);
 
     var origInteraction = app.userInteractionLevel;
     app.userInteractionLevel = UserInteractionLevel.DONTDISPLAYALERTS;
 
-    var isSuccess = false;
+    var successCount = 0;
+    var failErrors = [];
 
     try {
       for (var i = 0, len = docs.length; i < len; i++) {
@@ -1314,30 +1344,45 @@ function main() {
         progBar.value = 0;
         win.update();
 
-        if (folRb.value) {
-          app.open(docs[i]);
-        } else {
-          docs[i].activate();
-        }
-        currDoc = app.activeDocument;
-
-        exitIsolationMode();
-
+        var docLabel = '';
         try {
-          process(currDoc, win, progBar, pctLbl, CFG);
-        } catch (err) { }
+          if (folRb.value) {
+            docLabel = decodeURI(docs[i].name);
+            app.open(docs[i]);
+          } else {
+            docLabel = docs[i].name;
+            docs[i].activate();
+          }
+          currDoc = app.activeDocument;
 
-        currDoc.activate();
-        exitIsolationMode();
+          exitIsolationMode();
 
-        var psdOpts = setExportOptions(currDoc);
-        isSuccess = exportAsPsd(currDoc, psdOpts);
+          try {
+            process(currDoc, win, progBar, pctLbl, CFG);
+          } catch (procErr) {
+            failErrors.push(docLabel + ' (prepare): ' + procErr.message);
+          }
 
-        if (folRb.value) {
-          app.activeDocument.close(SaveOptions.DONOTSAVECHANGES);
+          currDoc.activate();
+          exitIsolationMode();
+
+          var psdOpts = setExportOptions(currDoc);
+          var res = exportAsPsd(currDoc, psdOpts);
+          if (res && res.ok) {
+            successCount++;
+          } else {
+            failErrors.push(docLabel + ': ' + ((res && res.error) ? res.error : 'Export failed'));
+          }
+        } catch (docErr) {
+          failErrors.push((docLabel || ('Doc #' + (i + 1))) + ': ' + docErr.message);
+        } finally {
+          if (folRb.value && hasOpenDoc()) {
+            try { app.activeDocument.close(SaveOptions.DONOTSAVECHANGES); } catch (closeErr) { }
+          }
         }
       }
     } catch (err) {
+      failErrors.push(err.message);
     }
 
     app.userInteractionLevel = origInteraction;
@@ -1346,8 +1391,13 @@ function main() {
       app.unloadAction(CFG.actSet, '');
     } catch (err) { }
 
-    // Notify user on success.
-    if (isSuccess) alert(LANG.done, 'Ai2Psd_Pro');
+    if (successCount > 0 && failErrors.length === 0) {
+      alert(folRb.value ? LANG.doneFolder : LANG.done, 'Ai2Psd_Pro');
+    } else if (successCount > 0 && failErrors.length > 0) {
+      alert('Exported ' + successCount + ' of ' + docs.length + ' file(s).\n\nErrors:\n' + failErrors.slice(0, 5).join('\n'), 'Ai2Psd_Pro Warning');
+    } else {
+      alert('PSD Export Failed!\n\n' + (failErrors.length ? failErrors.slice(0, 5).join('\n') : 'Unknown export error.'), 'Ai2Psd_Pro Error');
+    }
 
     win.close();
   }
@@ -1362,14 +1412,16 @@ function main() {
     data.win_x = win.location.x;
     data.win_y = win.location.y;
     data.src = actDocRb.value ? 0 : (allDocRb.value ? 1 : 2);
+    data.folPath = folPath;
     data.subfol = isSubfol.value;
     data.multi = isSaveAbs.value;
     data.abs = allAbRb.value ? 0 : (actAbRb.value ? 1 : 2);
     data.range = rangeInp.text;
-    data.res = ppiList.selection ? ppiList.selection.index : 0;
+    data.res = ppiList.selection ? ppiList.selection.index : 2;
     data.ppi = ppiInp.text;
     data.color = origColRb.value ? 0 : (rgbRb.value ? 1 : 2);
-    
+    data.editTxt = editTxtChk.value;
+    data.maxEdit = maxEditChk.value;
 
     f.write(stringify(data));
     f.close();
@@ -1377,38 +1429,50 @@ function main() {
 
   function loadSettings(prefs) {
     var f = File(prefs.folder + prefs.name);
+    var hasLoadedColor = false;
     if (f.exists) {
       try {
         f.encoding = 'UTF-8';
         f.open('r');
-        var json = f.readln();
-        var data;
-        try { data = new Function('return (' + json + ')')(); } catch (err) { }
+        var json = f.read();
         f.close();
+        var data = parseJsonSafe(json);
 
-        if (typeof data != 'undefined') {
+        if (data) {
           win.location = [
-            data.win_x && !isNaN(parseInt(data.win_x)) ? parseInt(data.win_x) : 300,
-            data.win_y && !isNaN(parseInt(data.win_y)) ? parseInt(data.win_y) : 300
+            data.win_x && !isNaN(parseInt(data.win_x, 10)) ? parseInt(data.win_x, 10) : 300,
+            data.win_y && !isNaN(parseInt(data.win_y, 10)) ? parseInt(data.win_y, 10) : 300
           ];
           if (data.src == 0) actDocRb.notify('onClick');
           else if (data.src == 1) allDocRb.notify('onClick');
           else folRb.notify('onClick');
           isSubfol.value = String(data.subfol) === 'true';
+          if (data.folPath && Folder(data.folPath).exists) {
+            folPath = data.folPath;
+            srcFiles = getFolderFiles(folPath, ['ai', 'eps', 'svg'], isSubfol.value);
+            if (folRb.value) progLbl.text = 'Doc: 1' + LANG.of + srcFiles.length;
+            folLbl.text = truncate('.../' + folPath.substr(folPath.lastIndexOf('/') + 1), 40);
+          }
           isSaveAbs.value = String(data.multi) === 'true';
           if (data.abs == 0) allAbRb.notify('onClick');
           else if (data.abs == 1) actAbRb.notify('onClick');
           else rangeAbRb.notify('onClick');
           rangeInp.text = data.range || '1,2';
           if (ppiList.items.length) {
-            var sIdx = parseInt(data.res) || 0;
-            if (sIdx >= 0 && sIdx < ppiList.items.length) ppiList.selection = sIdx;
+            var sIdx = parseInt(data.res, 10);
+            if (!isNaN(sIdx) && sIdx >= 0 && sIdx < ppiList.items.length && ppiList.items[sIdx].text !== '-') {
+              ppiList.selection = sIdx;
+            }
           }
-          ppiInp.text = data.ppi || '96';
-          if (data.color == 0) origColRb.value = true;
-          else if (data.color == 1) rgbRb.value = true;
-          else cmykRb.value = true;
-          
+          ppiInp.text = data.ppi || '300';
+          if (data.color !== undefined) {
+            hasLoadedColor = true;
+            if (data.color == 0) origColRb.value = true;
+            else if (data.color == 1) rgbRb.value = true;
+            else cmykRb.value = true;
+          }
+          if (data.editTxt !== undefined) editTxtChk.value = String(data.editTxt) === 'true';
+          if (data.maxEdit !== undefined) maxEditChk.value = String(data.maxEdit) === 'true';
         }
       } catch (err) { }
     }
@@ -1416,13 +1480,13 @@ function main() {
     if (hasOpenDoc()) {
       actAbIdx = doc.artboards.getActiveArtboardIndex();
       actAbRb.text += ' [' + (actAbIdx + 1) + ']: ' + truncate(doc.artboards[actAbIdx].name, 32);
-      if (actDocRb.value && /cmyk/i.test(doc.documentColorSpace)) cmykRb.value = true;
+      if (!hasLoadedColor) cmykRb.value = true;
     } else {
       actDocRb.enabled = actDocRb.value = false;
       allDocRb.enabled = allDocRb.value = false;
       folRb.value = true;
       isSubfol.enabled = true;
-      progLbl.text = 'Doc: 1' + LANG.of + '?';
+      progLbl.text = 'Doc: 1' + LANG.of + (srcFiles.length ? srcFiles.length : '?');
       actAbRb.enabled = false;
     }
 
@@ -1437,19 +1501,23 @@ function main() {
 
     var opts = new ExportOptionsPhotoshop();
     opts.antiAliasing = CFG.aa;
-    opts.editableText = CFG.editTxt;
+    opts.editableText = editTxtChk.value;
     opts.embedICCProfile = CFG.embedIcc;
-    opts.maximumEditability = true;
+    opts.maximumEditability = maxEditChk.value;
     opts.resolution = ppi;
     opts.warnings = false;
     opts.writeLayers = true;
 
     var imgCol = /rgb/i.test(doc.documentColorSpace) ? ImageColorSpace.RGB : ImageColorSpace.CMYK;
     if (rgbRb.value) {
-      try { app.executeMenuCommand('doc-color-rgb'); } catch (e) { }
+      if (!/rgb/i.test(doc.documentColorSpace)) {
+        try { app.executeMenuCommand('doc-color-rgb'); } catch (e) { }
+      }
       imgCol = ImageColorSpace.RGB;
     } else if (cmykRb.value) {
-      try { app.executeMenuCommand('doc-color-cmyk'); } catch (e) { }
+      if (!/cmyk/i.test(doc.documentColorSpace)) {
+        try { app.executeMenuCommand('doc-color-cmyk'); } catch (e) { }
+      }
       imgCol = ImageColorSpace.CMYK;
     }
     opts.imageColorSpace = imgCol;
@@ -1691,12 +1759,12 @@ function unlockVisibleLayers(layers) {
 }
 
 function limitGroupDepth(layers, depth) {
-  depth = (isNaN(parseInt(depth)) ? 4 : parseInt(depth)) + 1;
+  var maxDepth = isNaN(parseInt(depth, 10)) ? 4 : parseInt(depth, 10);
   for (var i = 0; i < layers.length; i++) {
     if (layers[i].visible) {
-      groupNormalize(layers[i].groupItems, depth);
+      groupNormalize(layers[i].groupItems, maxDepth + 1);
       if (layers[i].layers && layers[i].layers.length) {
-        limitGroupDepth(layers[i].layers, depth);
+        limitGroupDepth(layers[i].layers, Math.max(1, maxDepth - 1));
       }
     }
   }
@@ -1820,7 +1888,7 @@ function convertItemFast(item, actName, actSet) {
   } catch (e) { }
 
   try {
-    if (!isProblemType(item) && isSolidFill(item) && !item.stroked) {
+    if (!hasLiveEffect(item) && !isProblemType(item) && isSolidFill(item) && !item.stroked) {
       if (isType(item.parent, 'compound')) {
         item = item.parent;
         if (tmpPath) tmpPath.remove();
@@ -1846,6 +1914,8 @@ function convertItemFast(item, actName, actSet) {
 
       if (isType(item, 'group')) {
         if (!isEmpty(props.name)) item.name = props.name;
+      } else if (isType(item.parent, 'group') && item.parent.pageItems.length === 1) {
+        if (!isEmpty(props.name) && isEmpty(item.parent.name)) item.parent.name = props.name;
       } else {
         try {
           var targetLayer = item.layer ? item.layer : (isType(item.parent, 'layer') ? item.parent : null);
@@ -2026,19 +2096,23 @@ function exportAsPsd(doc, opts) {
   } catch (e) {
     fol = Folder.desktop;
   }
+  var f;
   try {
     var name = doc.name.replace(/\.[^\.]+$/, '') + '.psd';
-    var f = new File(decodeURI(fol) + '/' + name);
+    f = new File(decodeURI(fol) + '/' + name);
     doc.exportFile(f, ExportType.PHOTOSHOP, opts);
-    return true;
+    return { ok: true, file: f.fsName };
   } catch (err) {
-    try {
-      opts.maximumEditability = false;
-      doc.exportFile(f, ExportType.PHOTOSHOP, opts);
-      return true;
-    } catch (e2) {
-      return false;
+    if (opts.maximumEditability) {
+      try {
+        opts.maximumEditability = false;
+        doc.exportFile(f, ExportType.PHOTOSHOP, opts);
+        return { ok: true, file: f.fsName };
+      } catch (e2) {
+        return { ok: false, error: e2.message };
+      }
     }
+    return { ok: false, error: err.message };
   }
 }
 
@@ -2046,14 +2120,11 @@ function openURL(url) {
   var isMac = /mac/i.test($.os);
   try {
     if (isMac) {
-      var sh = new File(Folder.temp + '/ai2psd_open.sh');
-      sh.open('w');
-      sh.writeln('#!/bin/bash');
-      sh.writeln('open "' + url + '"');
-      sh.close();
-      sh.execute();
-      $.sleep(100);
-      if (sh.exists) sh.remove();
+      var htmlFile = new File(Folder.temp + '/ai2psd_open.html');
+      htmlFile.open('w');
+      htmlFile.writeln('<!DOCTYPE html><html><head><meta http-equiv="refresh" content="0;url=' + url + '"></head><body></body></html>');
+      htmlFile.close();
+      htmlFile.execute();
     } else {
       var vbs = new File(Folder.temp + '/ai2psd_open.vbs');
       vbs.open('w');

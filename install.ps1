@@ -22,7 +22,9 @@ if (-not $isAdmin) {
     $tempScript = Join-Path ([System.IO.Path]::GetTempPath()) "Ai2Psd_Pro_installer.ps1"
     try {
         if ($MyInvocation.MyCommand.Path) {
-            Copy-Item -Path $MyInvocation.MyCommand.Path -Destination $tempScript -Force -ErrorAction SilentlyContinue
+            if ($MyInvocation.MyCommand.Path -ne $tempScript) {
+                Copy-Item -Path $MyInvocation.MyCommand.Path -Destination $tempScript -Force -ErrorAction SilentlyContinue
+            }
         } else {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             (New-Object System.Net.WebClient).DownloadFile("https://raw.githubusercontent.com/mujahidul80/Ai2Psd_Pro/main/install.ps1", $tempScript)
@@ -72,8 +74,11 @@ $searchRoots = @(
 try {
     $regApp = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Illustrator.exe" -ErrorAction SilentlyContinue
     if ($regApp -and $regApp.Path -and (Test-Path $regApp.Path)) {
-        $searchRoots += (Split-Path $regApp.Path -Parent)
-        $searchRoots += $regApp.Path
+        $probe = $regApp.Path
+        for ($lvl = 0; $lvl -lt 5 -and $probe; $lvl++) {
+            $searchRoots += $probe
+            $probe = Split-Path $probe -Parent
+        }
     }
 } catch {}
 
